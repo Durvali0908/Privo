@@ -3,8 +3,9 @@ import { StatusBar } from 'expo-status-bar';
 import { StyleSheet, View, Text, TouchableOpacity } from 'react-native';
 import { UploadZone } from './src/features/upload/UploadZone';
 import { PrivoCameraView } from './src/features/camera/CameraView';
+import { ServerSettings } from './src/features/settings/ServerSettings';
 
-type Tab = 'gallery' | 'camera';
+type Tab = 'gallery' | 'camera' | 'server';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<Tab>('gallery');
@@ -15,7 +16,13 @@ export default function App() {
 
       {/* Screen */}
       <View style={styles.screen}>
-        {activeTab === 'gallery' ? <UploadZone /> : <PrivoCameraView />}
+        {activeTab === 'gallery' ? (
+          <UploadZone />
+        ) : activeTab === 'camera' ? (
+          <PrivoCameraView />
+        ) : (
+          <ServerSettings />
+        )}
       </View>
 
       {/* Tab bar */}
@@ -39,6 +46,17 @@ export default function App() {
           <Text style={styles.tabIcon}>📷</Text>
           <Text style={[styles.tabLabel, activeTab === 'camera' && styles.tabLabelActive]}>
             Camera
+          </Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={styles.tab}
+          onPress={() => setActiveTab('server')}
+          activeOpacity={0.7}
+        >
+          <Text style={styles.tabIcon}>⚙️</Text>
+          <Text style={[styles.tabLabel, activeTab === 'server' && styles.tabLabelActive]}>
+            Server
           </Text>
         </TouchableOpacity>
       </View>
