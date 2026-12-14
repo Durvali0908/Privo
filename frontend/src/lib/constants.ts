@@ -65,8 +65,21 @@ export const API_BASE_URL = "http://127.0.0.1:8000";
 export const API_V1_PREFIX = "/api/v1";
 
 /**
+ * Relative API endpoint paths, combined dynamically at runtime with
+ * `getApiBaseUrl()` from `serverConfig.ts`.
+ */
+export const ENDPOINT_PATHS = {
+    ROOT: "/",
+    ANALYZE: `${API_V1_PREFIX}/analyze`,
+    PROTECT: (sessionId: string) => `${API_V1_PREFIX}/session/${sessionId}/protect`,
+} as const;
+
+/**
  * Full constructed endpoint URLs.
  * Built from API_BASE_URL + API_V1_PREFIX so they stay in sync.
+ *
+ * @deprecated Use `ENDPOINT_PATHS` combined with `getApiBaseUrl()` from
+ * `serverConfig.ts` so runtime server address changes take effect.
  *
  * Usage in api.ts:
  *   await axios.post(ENDPOINTS.ANALYZE, formData)
@@ -210,3 +223,14 @@ export const APP_TAGLINE = "Think Before You Share";
  * Displayed in the Settings screen (Week 9).
  */
 export const APP_VERSION = "0.1.0";
+
+
+// ─────────────────────────────────────────────────────────────────
+// STORAGE / GALLERY
+// ─────────────────────────────────────────────────────────────────
+
+/**
+ * Folder name inside `FileSystem.documentDirectory` shared by camera,
+ * upload, and gallery modules for storing protected images.
+ */
+export const PRIVO_GALLERY_DIR_NAME = "privo_gallery";

@@ -73,9 +73,13 @@ import axios, { AxiosError } from "axios";
 //   has .response (server replied), .request (no reply), .message (setup error)
 
 import {
-    ENDPOINTS,
+    ENDPOINT_PATHS,
     REQUEST_TIMEOUT_MS,
 } from "./constants";
+import {
+    getApiBaseUrl,
+    normalizeServerUrl,
+} from "./serverConfig";
 
 import type {
     AnalysisResponse,
@@ -161,14 +165,16 @@ export interface UploadableImage {
  * instanceof PrivoApiError distinguishes structured API errors
  * from unexpected JavaScript errors caught in the same block.
  */
+const CONNECTION_TEST_TIMEOUT_MS = 5_000;
+
 export class PrivoApiError extends Error {
     public readonly status: number;
-    public readonly code: ErrorCode;
+    public readonly code: ErrorCode | (string & {});
     public readonly detail: string | null;
 
     constructor(
         status: number,
-        code: ErrorCode,
+        code: ErrorCode | (string & {}),
         message: string,
         detail: string | null = null
     ) {
@@ -251,20 +257,137 @@ const apiClient = axios.create({
  * Promise<never> tells TypeScript that execution never continues
  * past a call to this function. No `return` needed after the call.
  */
-async function handleAxiosError(error: AxiosError): Promise<never> {
+const BASE64_CHARS =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/**
+ * Pure TypeScript ArrayBuffer → base64 encoder (no Node `Buffer`, Hermes-safe).
+ */
+export function arrayBufferToBase64(buffer: ArrayBuffer): string {
+    const bytes = new Uint8Array(buffer);
+    const len = bytes.length;
+    if (len === 0) return "";
+
+    const chunks: string[] = [];
+    for (let i = 0; i < len; i += 3) {
+        const b0 = bytes[i];
+        const hasB1 = i + 1 < len;
+        const hasB2 = i + 2 < len;
+        const b1 = hasB1 ? bytes[i + 1] : 0;
+        const b2 = hasB2 ? bytes[i + 2] : 0;
+
+        const triple = (b0 << 16) | (b1 << 8) | b2;
+        chunks.push(
+            BASE64_CHARS[(triple >> 18) & 0x3f] +
+            BASE64_CHARS[(triple >> 12) & 0x3f] +
+            (hasB1 ? BASE64_CHARS[(triple >> 6) & 0x3f] : "=") +
+            (hasB2 ? BASE64_CHARS[triple & 0x3f] : "=")
+        );
+    }
+    return chunks.join("");
+}
+
+function decodeUtf8(bytes: Uint8Array): string {
+    if (typeof TextDecoder !== "undefined") {
+        return new TextDecoder("utf-8").decode(bytes);
+    }
+
+    let out = "";
+    let i = 0;
+    while (i < bytes.length) {
+        const b0 = bytes[i++];
+        if (b0 < 0x80) {
+            out += String.fromCharCode(b0);
+        } else if ((b0 & 0xe0) === 0xc0 && i < bytes.length) {
+            const b1 = bytes[i++];
+            out += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f));
+        } else if ((b0 & 0xf0) === 0xe0 && i + 1 < bytes.length) {
+            const b1 = bytes[i++];
+            const b2 = bytes[i++];
+            out += String.fromCharCode(
+                ((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f)
+            );
+        } else if ((b0 & 0xf8) === 0xf0 && i + 2 < bytes.length) {
+            const b1 = bytes[i++];
+            const b2 = bytes[i++];
+            const b3 = bytes[i++];
+            const cp =
+                ((b0 & 0x07) << 18) |
+                ((b1 & 0x3f) << 12) |
+                ((b2 & 0x3f) << 6) |
+                (b3 & 0x3f);
+            const offset = cp - 0x10000;
+            out += String.fromCharCode(
+                0xd800 + (offset >> 10),
+                0xdc00 + (offset & 0x3ff)
+            );
+        } else {
+            out += "\ufffd";
+        }
+    }
+    return out;
+}
+
+function parseErrorPayload(data: unknown): FastAPIError | null {
+    if (!data) return null;
+
+    if (data instanceof ArrayBuffer) {
+        try {
+            return JSON.parse(decodeUtf8(new Uint8Array(data))) as FastAPIError;
+        } catch {
+            return null;
+        }
+    }
+
+    if (ArrayBuffer.isView(data)) {
+        try {
+            const view = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+            return JSON.parse(decodeUtf8(view)) as FastAPIError;
+        } catch {
+            return null;
+        }
+    }
+
+    if (typeof data === "string") {
+        try {
+            return JSON.parse(data) as FastAPIError;
+        } catch {
+            return null;
+        }
+    }
+
+    if (typeof data === "object") {
+        return data as FastAPIError;
+    }
+
+    return null;
+}
+
+async function resolveBaseUrl(baseUrlOverride?: string): Promise<string> {
+    if (baseUrlOverride !== undefined) {
+        const parsed = normalizeServerUrl(baseUrlOverride);
+        if (!parsed.ok) {
+            throw new PrivoApiError(0, "TRIGGER_ENGINE_ERROR", parsed.reason, null);
+        }
+        return parsed.url;
+    }
+    return getApiBaseUrl();
+}
+
+async function handleAxiosError(error: AxiosError, baseUrl: string): Promise<never> {
     // Case 1: Server replied with error status
     if (error.response) {
         const status = error.response.status;
 
-        let code: ErrorCode = "VALIDATION_FAILED";
+        let code: ErrorCode | (string & {}) = "VALIDATION_FAILED";
         let message = "An unexpected error occurred. Please try again.";
         let detail: string | null = null;
 
         try {
             // FastAPI error shape: { "detail": { success, error_code, message, detail } }
-            const body = error.response.data as FastAPIError;
+            const body = parseErrorPayload(error.response.data);
 
-            if (body?.detail && typeof body.detail === "object") {
+            if (body?.detail && typeof body.detail === "object" && !Array.isArray(body.detail)) {
                 code = body.detail.error_code ?? "VALIDATION_FAILED";
                 message = body.detail.message ?? message;
                 detail = body.detail.detail ?? null;
@@ -283,7 +406,7 @@ async function handleAxiosError(error: AxiosError): Promise<never> {
             throw new PrivoApiError(
                 0,
                 "TRIGGER_ENGINE_ERROR",
-                "The request timed out. The server may be processing a large image. Please try again.",
+                `The request to ${baseUrl} timed out. The server may be processing a large image. Please try again.`,
                 null
             );
         }
@@ -291,10 +414,7 @@ async function handleAxiosError(error: AxiosError): Promise<never> {
         throw new PrivoApiError(
             0,
             "TRIGGER_ENGINE_ERROR",
-            "Could not reach the Privo server. Make sure:\n" +
-            "• The FastAPI backend is running on your laptop\n" +
-            "• The USB cable is connected\n" +
-            "• adb reverse tcp:8000 tcp:8000 has been run",
+            `Could not reach the Privo server at ${baseUrl}. Make sure the FastAPI backend is running and reachable from this device.`,
             null
         );
     }
@@ -359,8 +479,11 @@ async function handleAxiosError(error: AxiosError): Promise<never> {
  * Never set Content-Type manually for FormData uploads.
  */
 export async function analyzeImage(
-    image: UploadableImage
+    image: UploadableImage,
+    baseUrlOverride?: string
 ): Promise<AnalysisResponse> {
+    const baseUrl = await resolveBaseUrl(baseUrlOverride);
+    const url = `${baseUrl}${ENDPOINT_PATHS.ANALYZE}`;
 
     const formData = new FormData();
 
@@ -377,7 +500,7 @@ export async function analyzeImage(
 
     try {
         const response = await apiClient.post<AnalysisResponse>(
-            ENDPOINTS.ANALYZE,
+            url,
             formData,
             // No Content-Type header — axios sets it automatically for FormData.
         );
@@ -390,7 +513,7 @@ export async function analyzeImage(
         if (axios.isAxiosError(error)) {
             // axios.isAxiosError: type guard that narrows error to AxiosError.
             // Only AxiosError has .response and .request fields.
-            await handleAxiosError(error);
+            await handleAxiosError(error, baseUrl);
             // handleAxiosError always throws — execution never reaches here.
             // TypeScript knows this because of Promise<never> return type.
         }
@@ -401,6 +524,201 @@ export async function analyzeImage(
             0,
             "TRIGGER_ENGINE_ERROR",
             "An unexpected error occurred. Please restart the app.",
+            error instanceof Error ? error.message : null
+        );
+    }
+}
+
+export type ServerConnectionTestResult =
+    | { ok: true; url: string; version: string | null }
+    | { ok: false; reason: string };
+
+/**
+ * Tests connectivity to a candidate Privo backend URL without modifying
+ * saved settings. Never throws.
+ */
+export async function testServerConnection(
+    candidateUrl: string
+): Promise<ServerConnectionTestResult> {
+    const parsed = normalizeServerUrl(candidateUrl);
+    if (!parsed.ok) {
+        return { ok: false, reason: parsed.reason };
+    }
+
+    const url = parsed.url;
+    try {
+        const response = await apiClient.get<{ app?: unknown; version?: unknown }>(
+            `${url}${ENDPOINT_PATHS.ROOT}`,
+            { timeout: CONNECTION_TEST_TIMEOUT_MS }
+        );
+
+        if (response.status !== 200 || response.data?.app !== "Privo") {
+            return {
+                ok: false,
+                reason: `The server at ${url} did not respond as a Privo backend.`,
+            };
+        }
+
+        const version =
+            typeof response.data.version === "string" ? response.data.version : null;
+
+        return { ok: true, url, version };
+    } catch (error) {
+        if (axios.isAxiosError(error)) {
+            if (error.response) {
+                return {
+                    ok: false,
+                    reason: `Server at ${url} responded with HTTP ${error.response.status}.`,
+                };
+            }
+            if (error.code === "ECONNABORTED") {
+                return {
+                    ok: false,
+                    reason: `Connection to ${url} timed out after 5 seconds.`,
+                };
+            }
+            return {
+                ok: false,
+                reason: `Could not reach ${url}. Check that the backend is running and reachable on your network.`,
+            };
+        }
+
+        return {
+            ok: false,
+            reason: error instanceof Error ? error.message : "Connection test failed.",
+        };
+    }
+}
+
+export type FaceProtectionMode = "blur" | "pixelate" | "mask";
+export type TextProtectionMode = "redact" | "blur";
+
+/**
+ * Mirrors `ProtectionRequest` in `backend/app/pipeline/export/final_image_builder.py`.
+ */
+export interface ProtectionRequestPayload {
+    protect_faces?: boolean;
+    face_mode?: FaceProtectionMode;
+    protect_text?: boolean;
+    text_mode?: TextProtectionMode;
+    protect_documents?: boolean;
+}
+
+export interface ProtectionHeaders {
+    facesProtected: number;
+    textRegionsProtected: number;
+    documentRegionsProtected: number;
+    raw: Record<string, string>;
+}
+
+export interface ApplyProtectionResult {
+    base64: string;
+    contentType: string;
+    headers: ProtectionHeaders;
+}
+
+function parseHeaderCount(value: unknown): number {
+    if (typeof value !== "string") return 0;
+    const parsed = Number.parseInt(value, 10);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+}
+
+function normalizeResponseHeaders(headers: unknown): Record<string, string> {
+    const normalized: Record<string, string> = {};
+    if (!headers || typeof headers !== "object") return normalized;
+
+    for (const [key, value] of Object.entries(headers as Record<string, unknown>)) {
+        if (value !== undefined && value !== null) {
+            normalized[key.toLowerCase()] = Array.isArray(value)
+                ? value.join(", ")
+                : String(value);
+        }
+    }
+    return normalized;
+}
+
+/**
+ * Applies requested protections to an active session image and returns
+ * the protected image as base64 plus `X-Privo-*` metadata headers.
+ */
+export async function applyProtection(
+    sessionId: string,
+    options: ProtectionRequestPayload = {},
+    baseUrlOverride?: string
+): Promise<ApplyProtectionResult> {
+    const baseUrl = await resolveBaseUrl(baseUrlOverride);
+    const url = `${baseUrl}${ENDPOINT_PATHS.PROTECT(sessionId)}`;
+
+    const payload: Required<ProtectionRequestPayload> = {
+        protect_faces: options.protect_faces ?? true,
+        face_mode: options.face_mode ?? "blur",
+        protect_text: options.protect_text ?? false,
+        text_mode: options.text_mode ?? "redact",
+        protect_documents: options.protect_documents ?? true,
+    };
+
+    try {
+        const response = await apiClient.post<ArrayBuffer>(url, payload, {
+            responseType: "arraybuffer",
+            headers: {
+                "Content-Type": "application/json",
+                Accept: "image/*, application/json",
+            },
+        });
+
+        const rawHeaders = normalizeResponseHeaders(response.headers);
+        const contentType = rawHeaders["content-type"] ?? "image/jpeg";
+
+        let buffer: ArrayBuffer;
+        if (response.data instanceof ArrayBuffer) {
+            buffer = response.data;
+        } else if (ArrayBuffer.isView(response.data)) {
+            const view = response.data as ArrayBufferView;
+            buffer = view.buffer.slice(
+                view.byteOffset,
+                view.byteOffset + view.byteLength
+            ) as ArrayBuffer;
+        } else {
+            throw new PrivoApiError(
+                500,
+                "PROTECTION_FAILED",
+                "The server returned an invalid protected image response."
+            );
+        }
+
+        if (buffer.byteLength === 0) {
+            throw new PrivoApiError(
+                500,
+                "PROTECTION_FAILED",
+                "The server returned an empty protected image."
+            );
+        }
+
+        return {
+            base64: arrayBufferToBase64(buffer),
+            contentType,
+            headers: {
+                facesProtected: parseHeaderCount(rawHeaders["x-privo-faces-protected"]),
+                textRegionsProtected: parseHeaderCount(
+                    rawHeaders["x-privo-text-regions-protected"]
+                ),
+                documentRegionsProtected: parseHeaderCount(
+                    rawHeaders["x-privo-document-regions-protected"]
+                ),
+                raw: rawHeaders,
+            },
+        };
+    } catch (error) {
+        if (error instanceof PrivoApiError) {
+            throw error;
+        }
+        if (axios.isAxiosError(error)) {
+            await handleAxiosError(error, baseUrl);
+        }
+        throw new PrivoApiError(
+            0,
+            "PROTECTION_FAILED",
+            "An unexpected error occurred while applying protection.",
             error instanceof Error ? error.message : null
         );
     }

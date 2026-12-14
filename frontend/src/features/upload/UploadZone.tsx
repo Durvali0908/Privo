@@ -49,7 +49,7 @@
  *   Future: app/index.tsx when Expo Router navigation is added
  */
 
-import React from "react";
+import React, { useState } from "react";
 import {
     View,
     Text,
@@ -73,6 +73,7 @@ import {
 // Platform:          Detects OS — used for platform-specific values
 
 import { useUpload } from "./useUpload";
+import { ProtectionPanel } from "../protection/ProtectionPanel";
 import {
     SEVERITY_COLOURS,
     APP_NAME,
@@ -90,6 +91,7 @@ import type {
     DetectionSummary,
     RiskSummary,
 } from "../../types/analysis";
+import type { SavedProtectedImage } from "../../types/protection";
 
 
 
@@ -507,6 +509,28 @@ export function UploadZone() {
         handleReset,
     } = useUpload();
 
+    const [showProtection, setShowProtection] = useState(false);
+    const [savedProtected, setSavedProtected] =
+        useState<SavedProtectedImage | null>(null);
+
+    const onPickImage = async () => {
+        setShowProtection(false);
+        setSavedProtected(null);
+        await handlePickImage();
+    };
+
+    const onAnalyze = async () => {
+        setShowProtection(false);
+        setSavedProtected(null);
+        await handleAnalyze();
+    };
+
+    const onReset = () => {
+        setShowProtection(false);
+        setSavedProtected(null);
+        handleReset();
+    };
+
     return (
         <SafeAreaView style={styles.safeArea}>
             {/* SafeAreaView: pads content away from notch and status bar.
@@ -543,7 +567,7 @@ export function UploadZone() {
 
                         <TouchableOpacity
                             style={styles.primaryButton}
-                            onPress={handlePickImage}
+                            onPress={onPickImage}
                             activeOpacity={0.8}
                         // activeOpacity: how transparent the button becomes
                         // when pressed. 0.8 = 80% opacity → subtle press effect.
@@ -582,7 +606,7 @@ export function UploadZone() {
                             {/* Remove button — hidden during loading */}
                             {!loading && (
                                 <TouchableOpacity
-                                    onPress={handleReset}
+                                    onPress={onReset}
                                     hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
                                 // hitSlop: extends the touchable area beyond the
                                 // visual bounds. Makes small buttons easier to tap
@@ -599,7 +623,7 @@ export function UploadZone() {
                                 styles.primaryButton,
                                 loading && styles.primaryButtonDisabled,
                             ]}
-                            onPress={handleAnalyze}
+                            onPress={onAnalyze}
                             disabled={loading}
                             activeOpacity={0.8}
                         >
@@ -667,16 +691,89 @@ export function UploadZone() {
                             <DetectionSection detection={result.detection} />
                         )}
 
+                        {/* Protect Image trigger */}
+                        {result.session_id && !showProtection && !savedProtected && (
+                            <TouchableOpacity
+                                style={styles.protectButton}
+                                onPress={() => setShowProtection(true)}
+                                activeOpacity={0.8}
+                            >
+                                <Text style={styles.primaryButtonText}>Protect Image</Text>
+                            </TouchableOpacity>
+                        )}
+
+                        {/* Protection controls, preview & protected-only save */}
+                        {result.session_id && showProtection && (
+                            <ProtectionPanel
+                                sessionId={result.session_id}
+                                detection={result.detection}
+                                onProtectedSaved={(saved) => {
+                                    setSavedProtected(saved);
+                                    setShowProtection(false);
+                                }}
+                                onCancel={() => setShowProtection(false)}
+                            />
+                        )}
+
+                        {/* Saved protected image confirmation */}
+                        {savedProtected && !showProtection && (
+                            <View style={styles.savedCard}>
+                                <Text style={styles.savedTitle}>
+                                    ✅ Protected Image Saved to Privo Gallery
+                                </Text>
+                                <Text style={styles.savedSubtitle}>
+                                    Only the protected, metadata-stripped image was saved.
+                                </Text>
+
+                                <Image
+                                    source={{ uri: savedProtected.uri }}
+                                    style={styles.savedPreviewImage}
+                                    resizeMode="contain"
+                                />
+
+                                <View style={styles.savedMetaBox}>
+                                    <Text style={styles.savedMetaFile}>
+                                        {savedProtected.filename}
+                                    </Text>
+                                    <Text style={styles.savedMetaCounts}>
+                                        Faces protected: {savedProtected.facesProtected} · Documents protected: {savedProtected.documentRegionsProtected} · Text protected: {savedProtected.textRegionsProtected}
+                                    </Text>
+                                </View>
+
+                                <TouchableOpacity
+                                    style={styles.protectButton}
+                                    onPress={() => setShowProtection(true)}
+                                    activeOpacity={0.8}
+                                >
+                                    <Text style={styles.primaryButtonText}>
+                                        Adjust Protection
+                                    </Text>
+                                </TouchableOpacity>
+
+                                <TouchableOpacity
+                                    style={styles.outlineButton}
+                                    onPress={onReset}
+                                    activeOpacity={0.7}
+                                >
+                                    <Text style={styles.outlineButtonText}>
+                                        Import Another Image
+                                    </Text>
+                                </TouchableOpacity>
+                            </View>
+                        )}
+
                         {/* Analyse another button */}
-                        <TouchableOpacity
-                            style={styles.secondaryButton}
-                            onPress={handleReset}
-                            activeOpacity={0.7}
-                        >
-                            <Text style={styles.secondaryButtonText}>
-                                Analyse Another Image
-                            </Text>
-                        </TouchableOpacity>
+                        {(!savedProtected || showProtection) && (
+                            <TouchableOpacity
+                                style={styles.secondaryButton}
+                                onPress={onReset}
+                                activeOpacity={0.7}
+                            >
+                                <Text style={styles.secondaryButtonText}>
+                                    Analyse Another Image
+                                </Text>
+                            </TouchableOpacity>
+                        )}
 
                     </View>
                 )}
@@ -1075,6 +1172,68 @@ const styles = StyleSheet.create({
     },
     badgeText: {
         fontSize: 11,
+        fontWeight: "600",
+    },
+
+    // ── PROTECTION & SAVED CONFIRMATION ──────────────────────────
+    protectButton: {
+        backgroundColor: COLOURS.accent,
+        borderRadius: 10,
+        paddingVertical: 14,
+        alignItems: "center",
+        marginTop: 4,
+    },
+    savedCard: {
+        backgroundColor: COLOURS.surface,
+        borderRadius: 12,
+        borderWidth: 1,
+        borderColor: "rgba(16,185,129,0.35)",
+        padding: 14,
+        gap: 10,
+        marginTop: 4,
+    },
+    savedTitle: {
+        fontSize: 15,
+        fontWeight: "700",
+        color: COLOURS.success,
+    },
+    savedSubtitle: {
+        fontSize: 13,
+        color: COLOURS.textSecond,
+        lineHeight: 19,
+    },
+    savedPreviewImage: {
+        width: "100%",
+        height: 220,
+        backgroundColor: COLOURS.background,
+        borderRadius: 8,
+    },
+    savedMetaBox: {
+        backgroundColor: COLOURS.surfaceAlt,
+        borderRadius: 8,
+        padding: 10,
+        gap: 4,
+    },
+    savedMetaFile: {
+        fontSize: 13,
+        fontWeight: "600",
+        color: COLOURS.textPrimary,
+    },
+    savedMetaCounts: {
+        fontSize: 12,
+        color: COLOURS.textSecond,
+        lineHeight: 18,
+    },
+    outlineButton: {
+        borderWidth: 1,
+        borderColor: COLOURS.border,
+        borderRadius: 10,
+        paddingVertical: 13,
+        alignItems: "center",
+    },
+    outlineButtonText: {
+        color: COLOURS.textPrimary,
+        fontSize: 14,
         fontWeight: "600",
     },
 });

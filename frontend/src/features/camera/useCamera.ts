@@ -74,16 +74,16 @@ export interface UseCameraReturn {
     /** Send captured photo to backend for analysis. */
     handleAnalyze: () => Promise<void>;
 
-    /** Move from result → protecting state. */
+    /** Move from result → protecting state (requires active session_id). */
     handleProceedToProtect: () => void;
 
-    /** Skip protection and go straight to save. */
-    handleSkipProtection: () => void;
+    /** Return from protecting → result state. */
+    handleBackToResults: () => void;
 
-    /** Save captured image to Privo Gallery (Option A: original image). */
-    handleSave: () => Promise<void>;
+    /** Transition to saved confirmation after ProtectionPanel saves a protected image. */
+    handleProtectedSaved: () => void;
 
-    /** Reset everything — return to viewfinder. */
+    /** Reset everything — return to viewfinder (or permissions if not granted). */
     handleReset: () => void;
 }
 
@@ -154,8 +154,8 @@ export function useCamera(): UseCameraReturn {
         setCapturedUri(null);
         setResult(null);
         setError(null);
-        setScreenState("viewfinder");
-    }, []);
+        setScreenState(permission?.granted ? "viewfinder" : "permissions");
+    }, [permission?.granted]);
 
 
     const handleAnalyze = useCallback(async () => {
@@ -188,25 +188,34 @@ export function useCamera(): UseCameraReturn {
 
 
     const handleProceedToProtect = useCallback(() => {
+        if (!result?.session_id) {
+            setError("Analysis session is unavailable. Please analyse the photo again.");
+            setScreenState("error");
+            return;
+        }
+        setError(null);
         setScreenState("protecting");
-    }, []);
+    }, [result]);
 
-    const handleSkipProtection = useCallback(() => {
-        setScreenState("protecting");
-    }, []);
+    const handleBackToResults = useCallback(() => {
+        if (result) {
+            setScreenState("result");
+        } else {
+            setScreenState(permission?.granted ? "viewfinder" : "permissions");
+        }
+    }, [result, permission?.granted]);
 
-    const handleSave = useCallback(async () => {
-        // Actual file copy + SQLite write handled by useCameraSession.
-        // useCamera signals intent only — useCameraSession owns persistence.
-        setScreenState("saving");
+    const handleProtectedSaved = useCallback(() => {
+        setError(null);
+        setScreenState("saved");
     }, []);
 
     const handleReset = useCallback(() => {
         setCapturedUri(null);
         setResult(null);
         setError(null);
-        setScreenState("viewfinder");
-    }, []);
+        setScreenState(permission?.granted ? "viewfinder" : "permissions");
+    }, [permission?.granted]);
 
 
     return {
@@ -223,8 +232,8 @@ export function useCamera(): UseCameraReturn {
         handleRetake,
         handleAnalyze,
         handleProceedToProtect,
-        handleSkipProtection,
-        handleSave,
+        handleBackToResults,
+        handleProtectedSaved,
         handleReset,
     };
 }

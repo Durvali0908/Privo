@@ -22,6 +22,7 @@ import { CameraView as ExpoCameraView } from "expo-camera";
 
 import { useCamera } from "./useCamera";
 import { useCameraSession } from "./useCameraSession";
+import { ProtectionPanel } from "../protection/ProtectionPanel";
 import type { RiskSummary } from "../../types/analysis";
 import { SEVERITY_COLOURS, CATEGORY_LABELS, APP_NAME } from "../../lib/constants";
 import {
@@ -228,21 +229,25 @@ export function PrivoCameraView() {
         handleRetake,
         handleAnalyze,
         handleProceedToProtect,
-        handleSkipProtection,
-        handleSave,
+        handleBackToResults,
+        handleProtectedSaved,
         handleReset,
     } = useCamera();
 
-    const { saving, saveError, savedUri, save } = useCameraSession();
+    const {
+        savedImage,
+        recordSavedProtected,
+        clearSessionSave,
+    } = useCameraSession();
 
-    // Called when user confirms save
-    const onSave = async () => {
-        if (!result) return;
-        await handleSave();          // sets screenState → "saving"
-        const ok = await save(capturedUri!, result);
-        if (ok) {
-            // stay on "saved" — parent resets on "Capture Another"
-        }
+    const onRetake = () => {
+        clearSessionSave();
+        handleRetake();
+    };
+
+    const onResetAll = () => {
+        clearSessionSave();
+        handleReset();
     };
 
     return (
@@ -255,7 +260,7 @@ export function PrivoCameraView() {
 
             {/* ── ERROR SCREEN ───────────────────────────────────── */}
             {screenState === "error" && (
-                <ErrorScreen message={error ?? "An error occurred."} onRetry={handleReset} />
+                <ErrorScreen message={error ?? "An error occurred."} onRetry={onResetAll} />
             )}
 
             {/* ── VIEWFINDER ─────────────────────────────────────── */}
@@ -280,15 +285,15 @@ export function PrivoCameraView() {
                 </View>
             )}
 
-            {/* ── CAPTURED / ANALYSING / RESULT ──────────────────── */}
+            {/* ── CAPTURED / ANALYSING / RESULT / PROTECTING / SAVED */}
             {(screenState === "captured" || screenState === "analysing" || screenState === "result" || screenState === "protecting" || screenState === "saving" || screenState === "saved") && (
                 <ScrollView
                     style={styles.scrollView}
                     contentContainerStyle={styles.scrollContent}
                     showsVerticalScrollIndicator={false}
                 >
-                    {/* Frozen preview */}
-                    {capturedUri && (
+                    {/* Frozen preview (hidden on "saved" so only the protected image is shown) */}
+                    {capturedUri && screenState !== "saved" && (
                         <Image
                             source={{ uri: capturedUri }}
                             style={styles.capturedImage}
@@ -299,7 +304,7 @@ export function PrivoCameraView() {
                     {/* Captured state — action buttons */}
                     {screenState === "captured" && (
                         <View style={styles.capturedActions}>
-                            <TouchableOpacity style={styles.secondaryButton} onPress={handleRetake} activeOpacity={0.7}>
+                            <TouchableOpacity style={styles.secondaryButton} onPress={onRetake} activeOpacity={0.7}>
                                 <Text style={styles.secondaryButtonText}>Retake</Text>
                             </TouchableOpacity>
                             <TouchableOpacity style={styles.primaryButton} onPress={handleAnalyze} activeOpacity={0.8}>
@@ -316,86 +321,78 @@ export function PrivoCameraView() {
                         </View>
                     )}
 
-                    {/* Result state */}
-                    {/* Result — show findings + protect/save actions */}
+                    {/* Result state — show findings + protect/retake actions */}
                     {screenState === "result" && result && (
                         <>
                             <ResultsSection result={result} />
                             <View style={styles.resultActions}>
                                 <TouchableOpacity
-                                    style={styles.primaryButton}
+                                    style={[
+                                        styles.primaryButton,
+                                        !result.session_id && styles.primaryButtonDisabled,
+                                    ]}
                                     onPress={handleProceedToProtect}
+                                    disabled={!result.session_id}
                                     activeOpacity={0.8}
                                 >
-                                    <Text style={styles.primaryButtonText}>Review & Protect</Text>
+                                    <Text style={styles.primaryButtonText}>Protect Image</Text>
                                 </TouchableOpacity>
                                 <TouchableOpacity
                                     style={styles.secondaryButton}
-                                    onPress={handleSkipProtection}
+                                    onPress={onRetake}
                                     activeOpacity={0.7}
                                 >
-                                    <Text style={styles.secondaryButtonText}>Save as-is</Text>
+                                    <Text style={styles.secondaryButtonText}>Retake</Text>
                                 </TouchableOpacity>
                             </View>
                         </>
                     )}
 
-                    {/* Protecting — placeholder until Week 7 */}
-                    {screenState === "protecting" && result && (
-                        <View style={styles.protectContainer}>
-                            <Text style={styles.sectionTitle}>Protection</Text>
-                            <View style={styles.warningBox}>
-                                <Text style={styles.warningText}>
-                                    Protection tools arrive in a future update.{" "}
-                                    You can save the image as-is or retake.
-                                </Text>
-                            </View>
-                            <View style={styles.resultActions}>
-                                <TouchableOpacity
-                                    style={styles.primaryButton}
-                                    onPress={onSave}
-                                    activeOpacity={0.8}
-                                >
-                                    <Text style={styles.primaryButtonText}>Save to Privo Gallery</Text>
-                                </TouchableOpacity>
-                                <TouchableOpacity
-                                    style={styles.secondaryButton}
-                                    onPress={handleRetake}
-                                    activeOpacity={0.7}
-                                >
-                                    <Text style={styles.secondaryButtonText}>Discard & Retake</Text>
-                                </TouchableOpacity>
-                            </View>
-                            {saveError && (
-                                <View style={styles.errorBox}>
-                                    <Text style={styles.errorText}>{saveError}</Text>
-                                </View>
-                            )}
-                        </View>
-                    )}
-
-                    {/* Saving spinner */}
-                    {screenState === "saving" && (
-                        <View style={styles.analysingRow}>
-                            <ActivityIndicator size="small" color="#8B5CF6" />
-                            <Text style={styles.analysingText}>Saving to Privo Gallery...</Text>
-                        </View>
+                    {/* Protecting state — configure, apply, preview, and save protected image */}
+                    {screenState === "protecting" && result?.session_id && (
+                        <ProtectionPanel
+                            sessionId={result.session_id}
+                            detection={result.detection}
+                            onProtectedSaved={(saved) => {
+                                recordSavedProtected(saved);
+                                handleProtectedSaved();
+                            }}
+                            onCancel={handleBackToResults}
+                        />
                     )}
 
                     {/* Saved confirmation */}
                     {screenState === "saved" && (
                         <View style={styles.savedContainer}>
                             <Text style={styles.savedIcon}>✅</Text>
-                            <Text style={styles.savedTitle}>Saved to Privo Gallery</Text>
+                            <Text style={styles.savedTitle}>Protected Image Saved to Privo Gallery</Text>
                             <Text style={styles.savedSubtitle}>
-                                This image is now in your Privo Gallery.
+                                Only the protected, metadata-stripped image was saved.
                             </Text>
+
+                            {savedImage?.uri ? (
+                                <Image
+                                    source={{ uri: savedImage.uri }}
+                                    style={styles.capturedImage}
+                                    resizeMode="contain"
+                                />
+                            ) : null}
+
+                            {savedImage ? (
+                                <View style={styles.savedMetaBox}>
+                                    <Text style={styles.savedMetaFile}>{savedImage.filename}</Text>
+                                    <Text style={styles.savedMetaCounts}>
+                                        Faces protected: {savedImage.facesProtected} · Documents protected: {savedImage.documentRegionsProtected} · Text protected: {savedImage.textRegionsProtected}
+                                    </Text>
+                                </View>
+                            ) : null}
+
                             <TouchableOpacity
-                                style={styles.resetButton}
-                                onPress={handleReset}
-                                activeOpacity={0.7}
+                                style={[styles.primaryButton, styles.savedActionButton]}
+                                onPress={onResetAll}
+                                activeOpacity={0.8}
                             >
-                                <Text style={styles.resetButtonText}>Capture Another</Text>
+                                <Text style={styles.primaryButtonText}>Take Another Photo</Text>
                             </TouchableOpacity>
                         </View>
                     )}
@@ -487,6 +484,7 @@ const styles = StyleSheet.create({
         flex: 1, backgroundColor: C.accent, borderRadius: 10,
         paddingVertical: 14, alignItems: "center",
     },
+    primaryButtonDisabled: { opacity: 0.45 },
     primaryButtonText: { color: "#FFFFFF", fontSize: 15, fontWeight: "600" },
     secondaryButton: {
         flex: 1, borderWidth: 1, borderColor: C.border, borderRadius: 10,
@@ -497,10 +495,22 @@ const styles = StyleSheet.create({
     resetButtonText: { color: C.textSec, fontSize: 14 },
     resultActions: { gap: 10, marginTop: 12 },
     protectContainer: { gap: 12, paddingTop: 8 },
-    savedContainer: { alignItems: "center", gap: 12, paddingVertical: 32 },
+    savedContainer: { alignItems: "center", gap: 12, paddingVertical: 24 },
     savedIcon: { fontSize: 48 },
-    savedTitle: { fontSize: 18, fontWeight: "700", color: C.text },
+    savedTitle: { fontSize: 18, fontWeight: "700", color: C.text, textAlign: "center" },
     savedSubtitle: { fontSize: 14, color: C.textSec, textAlign: "center" },
+    savedMetaBox: {
+        width: "100%",
+        backgroundColor: C.surface,
+        borderWidth: 1,
+        borderColor: C.border,
+        borderRadius: 10,
+        padding: 12,
+        gap: 4,
+    },
+    savedMetaFile: { fontSize: 13, fontWeight: "600", color: C.text },
+    savedMetaCounts: { fontSize: 12, color: C.textSec, lineHeight: 18 },
+    savedActionButton: { width: "100%", flex: 0, marginTop: 4 },
     errorBox: {
         backgroundColor: C.errorBg, borderWidth: 1,
         borderColor: C.errorBorder, borderRadius: 10, padding: 12,
